@@ -326,6 +326,40 @@ def vas_text(act):
 
 # ---------------- общо ----------------
 
+
+# ---------- имейл при пауза (Gmail; данните са в secrets на хранилището) ----------
+LAST_MAIL = 0.0
+
+
+def send_alert(subject, body, force=False):
+    """Праща имейл; най-много един на час, освен ако force."""
+    global LAST_MAIL
+    sender = os.environ.get("MAIL_FROM", "")
+    to = os.environ.get("MAIL_TO", "")
+    pw = os.environ.get("GMAIL_APP_PASSWORD", "")
+    if not (sender and to and pw):
+        log("  (няма данни за имейл - не пращам)")
+        return
+    if not force and time.time() - LAST_MAIL < 3600:
+        return
+    try:
+        import smtplib
+        from email.mime.text import MIMEText
+        repo = os.environ.get("GITHUB_REPOSITORY", "архив")
+        run = os.environ.get("GITHUB_RUN_ID", "")
+        link = f"https://github.com/{repo}/actions/runs/{run}" if run else ""
+        msg = MIMEText(f"{body}\n\nХранилище: {repo}\n{link}\n", "plain", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = sender
+        msg["To"] = to
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
+            smtp.login(sender, pw)
+            smtp.send_message(msg)
+        LAST_MAIL = time.time()
+        log("  изпратен имейл:", subject)
+    except Exception as e:  # noqa
+        log("  имейлът не тръгна:", e)
+
 RETRY = {}               # ден -> колко пъти е опитван наново (пази се в state)
 
 
@@ -429,8 +463,14 @@ def act_result(ok, a=None, texter=None, store=None, st=None):
     while True:
         if time_left() < wait + 300:
             log("  сървърът не дава текстове, а времето свършва - неуспелите остават за следващото пускане")
+            send_alert(f"Архив: СПРЯ - {SRC.upper()} - сървърът още не дава текстове",
+                       f"Паузи общо {PAUSED_MIN} минути, времето на пускането свърши.\n"
+                       f"Следващото пускане по график ще продължи.", force=True)
             return
         log(f"  {ACT_FAILS} поредни акта без текст - пауза {wait // 60} минути и проба")
+        send_alert(f"Архив: ПАУЗА - {SRC.upper()} - сървърът не дава текстове",
+                   f"{ACT_FAILS} поредни акта без текст (ден {st.get('cursor')}).\n"
+                   f"Скриптът чака 2 минути, после пробва на всеки 10 минути, докато тръгне.")
         tick(store, st)
         time.sleep(wait)
         PAUSED_MIN += wait // 60
