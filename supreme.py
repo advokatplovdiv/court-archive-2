@@ -39,8 +39,47 @@ S = requests.Session()
 S.headers["User-Agent"] = "court-archive (archive of published court acts)"
 
 
+LOGFILE = os.environ.get("LOGFILE")
+
+
 def log(*a):
-    print(*a, flush=True)
+    msg = " ".join(str(x) for x in a)
+    if LOGFILE:
+        with open(LOGFILE, "a", encoding="utf-8") as f:
+            f.write(dt.datetime.now().strftime("%Y-%m-%d %H:%M ") + msg + "\n")
+    else:
+        print(msg, flush=True)
+
+
+# --- работа само когато компютърът не се ползва (Windows, IDLE_MINUTES>0) ---
+IDLE_MINUTES = float(os.environ.get("IDLE_MINUTES", "0"))
+
+
+def idle_seconds():
+    try:
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        li = LASTINPUTINFO()
+        li.cbSize = ctypes.sizeof(li)
+        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li))
+        return (ctypes.windll.kernel32.GetTickCount() - li.dwTime) / 1000.0
+    except Exception:
+        return 1e9
+
+
+def wait_idle():
+    if IDLE_MINUTES <= 0:
+        return
+    paused = False
+    while idle_seconds() < IDLE_MINUTES * 60:
+        if not paused:
+            log("пауза - компютърът се ползва")
+            paused = True
+        time.sleep(30)
+    if paused:
+        log("продължавам")
 
 
 def time_left():
@@ -48,6 +87,7 @@ def time_left():
 
 
 def get(url, **kw):
+    wait_idle()
     for attempt in range(4):
         try:
             r = S.get(url, timeout=120, **kw)
@@ -60,6 +100,7 @@ def get(url, **kw):
 
 
 def post(url, data):
+    wait_idle()
     for attempt in range(4):
         try:
             r = S.post(url, data=data, timeout=120)
@@ -256,7 +297,9 @@ class Store:
                              open(d / f"{RUN_ID}.ok.ids", "a"))
         gz, ids = self.files[y]
         gz.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        gz.flush()
         ids.write(rec["id"] + "\n")
+        ids.flush()
         self.done.add(rec["id"])
 
     def flush(self):
@@ -267,6 +310,8 @@ class Store:
 
 
 def push_safe(msg):
+    if os.environ.get("NO_GIT"):
+        return
     subprocess.run(["git", "add", "-A", "data", "state"], cwd=ROOT)
     if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT).returncode == 0:
         return
@@ -320,6 +365,7 @@ def process_day(day, store, st):
 
 
 def main():
+    (ROOT / "pid.txt").write_text(str(os.getpid()))
     st = load_state()
     store = Store()
     if st.get("backfill_done"):
@@ -335,6 +381,7 @@ def main():
         if not process_day(day, store, st):
             break
         st["cursor"] = (day - dt.timedelta(days=1)).isoformat()
+        save_state(st)
     store.flush()
     save_state(st)
     push_safe(f"{SRC}: {RUN_ID}")
