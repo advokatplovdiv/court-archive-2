@@ -213,6 +213,7 @@ def vks_text(act):
 
 # ---------------- ВАС ----------------
 
+VAS_DOC = "https://sac.justice.bg/wp-json/vas/v1/edis/document"
 VAS_API = "https://sac.justice.bg/wp-json/vas/v1/edis/search"
 
 
@@ -255,9 +256,33 @@ def vas_day(day):
     return acts
 
 
+def vas_cut(text):
+    m = re.search(r"\n\s*(Р\s*Е\s*Ш\s*Е\s*Н\s*И\s*Е|О\s*П\s*Р\s*Е\s*Д\s*Е\s*Л\s*Е\s*Н\s*И\s*Е)", "\n" + text)
+    if m and m.start() < 3000:
+        text = ("\n" + text)[m.start():].strip()
+    return re.split(r"\nПроектът е осъществен с финансовата подкрепа", text)[0].strip()
+
+
 def vas_text(act):
     if not act["url"]:
         return None
+    # 1) бързо: текстът от API на sac.justice.bg
+    r = get(VAS_DOC, params={"url": act["url"]})
+    if r is not None and r.status_code == 200:
+        try:
+            js = r.json()
+        except ValueError:
+            js = {}
+        t = js.get("text") or ""
+        if not t and js.get("html"):
+            soup = BeautifulSoup(js["html"], "html.parser")
+            for x in soup(["script", "style"]):
+                x.decompose()
+            t = soup.get_text("\n")
+        t = vas_cut(clean(t))
+        if len(t) >= 300:
+            return t
+    # 2) резервно: порталът info-adc
     r = get(act["url"])
     if r is None or r.status_code != 200:
         return None
