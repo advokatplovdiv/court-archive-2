@@ -227,6 +227,7 @@ def vas_text(act):
     m = re.search(r"\n\s*(Р\s*Е\s*Ш\s*Е\s*Н\s*И\s*Е|О\s*П\s*Р\s*Е\s*Д\s*Е\s*Л\s*Е\s*Н\s*И\s*Е)", text)
     if m and m.start() < 3000:
         text = text[m.start():].strip()
+    text = re.split(r"\nПроектът е осъществен с финансовата подкрепа", text)[0].strip()
     return text
 
 
@@ -241,7 +242,7 @@ def note_failed(day, what):
 class Store:
     def __init__(self):
         self.done = set()
-        for ids in DATA.glob("*/*.ids"):
+        for ids in DATA.glob("*/*.ok.ids"):
             self.done.update(ids.read_text().split())
         self.files = {}
         log(f"{SRC}: вече свалени {len(self.done)} акта")
@@ -252,7 +253,7 @@ class Store:
             d = DATA / y
             d.mkdir(parents=True, exist_ok=True)
             self.files[y] = (gzip.open(d / f"{RUN_ID}.jsonl.gz", "at", encoding="utf-8"),
-                             open(d / f"{RUN_ID}.ids", "a"))
+                             open(d / f"{RUN_ID}.ok.ids", "a"))
         gz, ids = self.files[y]
         gz.write(json.dumps(rec, ensure_ascii=False) + "\n")
         ids.write(rec["id"] + "\n")
@@ -298,8 +299,14 @@ def process_day(day, store, st):
     for a in new:
         if time_left() < 300:
             return False
-        text = texter(a)
-        if text is None:
+        text = None
+        for attempt in range(4):
+            text = texter(a)
+            if text is not None and len(text) >= 300:
+                break
+            time.sleep(5 * (attempt + 1))
+        if text is None or len(text) < 300:
+            note_failed(day, f"кратък текст {a['id']}")
             continue
         rec = dict(a, court=SRC, composition=composition(text), text=text,
                    fetched=dt.date.today().isoformat())
