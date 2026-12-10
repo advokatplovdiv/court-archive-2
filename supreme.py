@@ -39,7 +39,10 @@ STAT = {"ok": 0, "fail": 0}
 FAIL_STREAK = 0
 ACT_FAILS = 0            # поредни актове без текст
 FAIL_LIMIT = 10          # след толкова поредни грешки - пауза
-FAIL_PAUSE = 15 * 60     # пауза 15 минути
+FAIL_PAUSE = 15 * 60     # пауза 15 минути (ВКС)
+RETRY_FIRST = 2 * 60     # ВАС: първа пауза 2 минути и проба
+RETRY_NEXT = 10 * 60     # ВАС: после на 10 минути, докато тръгне
+PENDING = []             # ВАС: акти без текст в това пускане - досвалят се, щом сървърът тръгне
 
 S = requests.Session()
 S.headers["User-Agent"] = "court-archive (archive of published court acts)"
@@ -322,7 +325,11 @@ def vas_text(act):
 
 # ---------------- общо ----------------
 
+RETRY = {}               # ден -> колко пъти е опитван наново (пази се в state)
+
+
 def note_failed(day, what):
+    RETRY.setdefault(day.isoformat(), 0)
     (ROOT / "state").mkdir(exist_ok=True)
     with open(ROOT / "state" / f"{SRC}_failed.txt", "a", encoding="utf-8") as f:
         f.write(f"{day.isoformat()}\t{what}\n")
@@ -379,6 +386,8 @@ def load_state():
 
 
 def save_state(st):
+    if SRC == "vas":
+        st["retry_days"] = dict(sorted(RETRY.items(), reverse=True))
     STATE_FILE.parent.mkdir(exist_ok=True)
     STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
 
@@ -398,17 +407,77 @@ def tick(store, st):
         LAST_COMMIT = time.time()
 
 
-def act_result(ok):
-    """Поредни актове без текст (сървърът връща празно): след FAIL_LIMIT - пауза FAIL_PAUSE."""
+def act_result(ok, a=None, texter=None, store=None, st=None):
+    """Поредни актове без текст (сървърът връща празно).
+    ВКС: след FAIL_LIMIT - пауза FAIL_PAUSE.
+    ВАС: след FAIL_LIMIT - пауза 2 мин и проба; ако пак е празно - на 10 мин, докато тръгне;
+    после досваля неуспелите от пускането."""
     global ACT_FAILS
     if ok:
         ACT_FAILS = 0
         return
     ACT_FAILS += 1
-    if ACT_FAILS >= FAIL_LIMIT:
+    if ACT_FAILS < FAIL_LIMIT:
+        return
+    if SRC != "vas":
         log(f"  {ACT_FAILS} поредни акта без текст - пауза {FAIL_PAUSE // 60} минути")
         time.sleep(FAIL_PAUSE)
         ACT_FAILS = 0
+        return
+    wait = RETRY_FIRST
+    while True:
+        if time_left() < wait + 300:
+            log("  сървърът не дава текстове, а времето свършва - неуспелите остават за следващото пускане")
+            return
+        log(f"  {ACT_FAILS} поредни акта без текст - пауза {wait // 60} минути и проба")
+        tick(store, st)
+        time.sleep(wait)
+        text = get_text(a, texter)
+        if text is not None:
+            break
+        wait = RETRY_NEXT
+    log("  сървърът пак дава текстове - продължавам и досвалям неуспелите")
+    ACT_FAILS = 0
+    save_act(a, text, store)
+    STAT["fail"] -= 1
+    retry_pending(texter, store, st)
+
+
+def get_text(a, texter):
+    for attempt in range(4):
+        text = texter(a)
+        if text is not None and len(text) >= 300:
+            return text
+        time.sleep(5 * (attempt + 1))
+    return None
+
+
+def save_act(a, text, store):
+    rec = dict(a, court=SRC, composition=composition(text), text=text,
+               fetched=dt.date.today().isoformat())
+    store.add(rec)
+    STAT["ok"] += 1
+
+
+def retry_pending(texter, store, st):
+    global PENDING
+    items, PENDING = PENDING, []
+    got = 0
+    for day, a in items:
+        if a["id"] in store.done:
+            continue
+        if time_left() < 300:
+            PENDING.append((day, a))
+            continue
+        text = get_text(a, texter)
+        if text is None:
+            PENDING.append((day, a))
+            continue
+        save_act(a, text, store)
+        STAT["fail"] -= 1
+        got += 1
+        tick(store, st)
+    log(f"  досвалени {got} от {len(items)} неуспели")
 
 
 def process_day(day, store, st):
@@ -419,32 +488,52 @@ def process_day(day, store, st):
     for a in new:
         if time_left() < 300:
             return False
-        text = None
-        for attempt in range(4):
-            text = texter(a)
-            if text is not None and len(text) >= 300:
-                break
-            time.sleep(5 * (attempt + 1))
-        if text is None or len(text) < 300:
+        text = get_text(a, texter)
+        if text is None:
             note_failed(day, f"кратък текст {a['id']}")
             STAT["fail"] += 1
-            act_result(False)
+            PENDING.append((day, a))
+            act_result(False, a, texter, store, st)
             tick(store, st)
             continue
-        rec = dict(a, court=SRC, composition=composition(text), text=text,
-                   fetched=dt.date.today().isoformat())
-        store.add(rec)
-        STAT["ok"] += 1
+        save_act(a, text, store)
         act_result(True)
         tick(store, st)
     tick(store, st)
     return True
 
 
+def retry_old_days(store, st):
+    """ВАС: в началото на пускането минава наново дните с неуспели актове (до 3 пъти на ден)."""
+    if "retry_days" not in st:      # първи път: дните от state/vas_failed.txt
+        f = ROOT / "state" / f"{SRC}_failed.txt"
+        if f.exists():
+            for line in f.read_text(encoding="utf-8").splitlines():
+                d = line.split("\t")[0]
+                if re.match(r"\d{4}-\d\d-\d\d$", d):
+                    RETRY.setdefault(d, 0)
+    else:
+        RETRY.update(st["retry_days"])
+    for d in sorted(RETRY, reverse=True):
+        if time_left() < 600:
+            break
+        n = RETRY.pop(d)
+        if n >= 3:
+            log(f"{SRC} {d}: неуспелите не тръгват след 3 опита - оставям ги")
+            continue
+        log(f"{SRC} {d}: наново за неуспелите (опит {n + 1})")
+        fails = STAT["fail"]
+        if not process_day(dt.date.fromisoformat(d), store, st) or STAT["fail"] > fails:
+            RETRY[d] = n + 1
+    save_state(st)
+
+
 def main():
     (ROOT / "pid.txt").write_text(str(os.getpid()))
     st = load_state()
     store = Store()
+    if SRC == "vas":
+        retry_old_days(store, st)
     if st.get("backfill_done"):
         for k in range(UPDATE_DAYS):
             if not process_day(dt.date.today() - dt.timedelta(days=k), store, st):
