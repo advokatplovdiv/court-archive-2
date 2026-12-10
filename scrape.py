@@ -67,6 +67,40 @@ def bg(d):
     return d.strftime("%d.%m.%Y")
 
 
+# ---------- имейл при пауза (Gmail; данните са в secrets на хранилището) ----------
+LAST_MAIL = 0.0
+
+
+def send_alert(subject, body, force=False):
+    """Праща имейл; най-много един на час, освен ако force."""
+    global LAST_MAIL
+    sender = os.environ.get("MAIL_FROM", "")
+    to = os.environ.get("MAIL_TO", "")
+    pw = os.environ.get("GMAIL_APP_PASSWORD", "")
+    if not (sender and to and pw):
+        log("  (няма данни за имейл - не пращам)")
+        return
+    if not force and time.time() - LAST_MAIL < 3600:
+        return
+    try:
+        import smtplib
+        from email.mime.text import MIMEText
+        repo = os.environ.get("GITHUB_REPOSITORY", "архив")
+        run = os.environ.get("GITHUB_RUN_ID", "")
+        link = f"https://github.com/{repo}/actions/runs/{run}" if run else ""
+        msg = MIMEText(f"{body}\n\nХранилище: {repo}\n{link}\n", "plain", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = sender
+        msg["To"] = to
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as smtp:
+            smtp.login(sender, pw)
+            smtp.send_message(msg)
+        LAST_MAIL = time.time()
+        log("  изпратен имейл:", subject)
+    except Exception as e:  # noqa
+        log("  имейлът не тръгна:", e)
+
+
 # ---------- защита: сървърът отказва ----------
 
 def server_ok(ok, url):
@@ -86,6 +120,9 @@ def wait_server(url):
     """Пауза 2 минути и проба; ако пак отказва - на 10 минути, докато тръгне или свърши времето."""
     global FAILS, PAUSED_MIN, STOP
     log(f"ПАУЗА: {FAILS} поредни отказа на сървъра")
+    send_alert(f"Архив: ПАУЗА - {', '.join(COURTS)} - сървърът отказва",
+               f"{FAILS} поредни отказа от {url.split('/')[2]}.\n"
+               f"Скриптът чака 2 минути, после пробва на всеки 10 минути, докато сървърът тръгне.")
     try:
         save_all_states()
         git_commit(f"ПАУЗА - сървърът отказва {RUN_ID}")
@@ -108,6 +145,9 @@ def wait_server(url):
         wait = RETRY_NEXT
     log("  сървърът още отказва, а времето свършва - спирам; седмицата остава за следващото пускане")
     STOP = True
+    send_alert(f"Архив: СПРЯ - {', '.join(COURTS)} - сървърът още отказва",
+               f"Сървърът отказва вече {PAUSED_MIN} минути и времето на пускането свърши.\n"
+               f"Следващото пускане по график ще продължи оттам.", force=True)
 
 
 # ---------- списък с актове ----------
