@@ -34,6 +34,11 @@ STATE_FILE = ROOT / "state" / f"{SRC}.json"
 RUN_ID = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
 T0 = time.time()
 LAST_COMMIT = time.time()
+LAST_STAT = time.time()
+STAT = {"ok": 0, "fail": 0}
+FAIL_STREAK = 0
+FAIL_LIMIT = 10          # след толкова поредни грешки - пауза
+FAIL_PAUSE = 15 * 60     # пауза 15 минути
 
 S = requests.Session()
 S.headers["User-Agent"] = "court-archive (archive of published court acts)"
@@ -86,15 +91,30 @@ def time_left():
     return MAX_MINUTES * 60 - (time.time() - T0)
 
 
+def note_result(ok):
+    """Брои поредните грешки; след FAIL_LIMIT поредни прави пауза FAIL_PAUSE."""
+    global FAIL_STREAK
+    if ok:
+        FAIL_STREAK = 0
+        return
+    FAIL_STREAK += 1
+    if FAIL_STREAK >= FAIL_LIMIT:
+        log(f"  {FAIL_STREAK} поредни грешки - пауза {FAIL_PAUSE // 60} минути")
+        time.sleep(FAIL_PAUSE)
+        FAIL_STREAK = 0
+
+
 def get(url, **kw):
     wait_idle()
     for attempt in range(4):
         try:
             r = S.get(url, timeout=120, **kw)
             time.sleep(PAUSE)
+            note_result(r.status_code < 400)
             return r
         except requests.RequestException as e:
             log("  мрежова грешка:", e)
+            note_result(False)
             time.sleep(15 * (attempt + 1))
     return None
 
@@ -105,9 +125,11 @@ def post(url, data):
         try:
             r = S.post(url, data=data, timeout=120)
             time.sleep(PAUSE)
+            note_result(r.status_code < 400)
             return r
         except requests.RequestException as e:
             log("  мрежова грешка:", e)
+            note_result(False)
             time.sleep(15 * (attempt + 1))
     return None
 
@@ -360,8 +382,22 @@ def save_state(st):
     STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=1))
 
 
+def tick(store, st):
+    """Ред в дневника на 10 минути и записване в GitHub на 30 минути, независимо от успеха."""
+    global LAST_COMMIT, LAST_STAT
+    now = time.time()
+    if now - LAST_STAT > 600:
+        log(f"  състояние: ден {st.get('cursor')}, свалени {STAT['ok']}, неуспели {STAT['fail']}"
+            f" (от началото на пускането)")
+        LAST_STAT = now
+    if now - LAST_COMMIT > COMMIT_EVERY:
+        store.flush()
+        save_state(st)
+        push_safe(f"{SRC}: междинно записване {RUN_ID}")
+        LAST_COMMIT = time.time()
+
+
 def process_day(day, store, st):
-    global LAST_COMMIT
     lister, texter = (vks_day, vks_text) if SRC == "vks" else (vas_day, vas_text)
     acts = lister(day)
     new = [a for a in acts if a["id"] not in store.done]
@@ -377,15 +413,15 @@ def process_day(day, store, st):
             time.sleep(5 * (attempt + 1))
         if text is None or len(text) < 300:
             note_failed(day, f"кратък текст {a['id']}")
+            STAT["fail"] += 1
+            tick(store, st)
             continue
         rec = dict(a, court=SRC, composition=composition(text), text=text,
                    fetched=dt.date.today().isoformat())
         store.add(rec)
-        if time.time() - LAST_COMMIT > COMMIT_EVERY:
-            store.flush()
-            save_state(st)
-            push_safe(f"{SRC}: междинно записване {RUN_ID}")
-            LAST_COMMIT = time.time()
+        STAT["ok"] += 1
+        tick(store, st)
+    tick(store, st)
     return True
 
 
