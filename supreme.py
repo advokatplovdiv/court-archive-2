@@ -42,6 +42,7 @@ FAIL_LIMIT = 10          # след толкова поредни грешки -
 FAIL_PAUSE = 15 * 60     # пауза 15 минути (ВКС)
 RETRY_FIRST = 2 * 60     # ВАС: първа пауза 2 минути и проба
 RETRY_NEXT = 10 * 60     # ВАС: после на 10 минути, докато тръгне
+PAUSED_MIN = 0           # минути пауза в това пускане (>0 -> пускането завършва като неуспешно)
 PENDING = []             # ВАС: акти без текст в това пускане - досвалят се, щом сървърът тръгне
 
 S = requests.Session()
@@ -412,7 +413,7 @@ def act_result(ok, a=None, texter=None, store=None, st=None):
     ВКС: след FAIL_LIMIT - пауза FAIL_PAUSE.
     ВАС: след FAIL_LIMIT - пауза 2 мин и проба; ако пак е празно - на 10 мин, докато тръгне;
     после досваля неуспелите от пускането."""
-    global ACT_FAILS
+    global ACT_FAILS, PAUSED_MIN
     if ok:
         ACT_FAILS = 0
         return
@@ -432,6 +433,7 @@ def act_result(ok, a=None, texter=None, store=None, st=None):
         log(f"  {ACT_FAILS} поредни акта без текст - пауза {wait // 60} минути и проба")
         tick(store, st)
         time.sleep(wait)
+        PAUSED_MIN += wait // 60
         text = get_text(a, texter)
         if text is not None:
             break
@@ -550,9 +552,13 @@ def main():
         save_state(st)
     store.flush()
     save_state(st)
-    push_safe(f"{SRC}: {RUN_ID}")
+    push_safe(f"{SRC}: {RUN_ID}" + (f" (паузи {PAUSED_MIN} мин)" if PAUSED_MIN else ""))
     log(f"{SRC}: следващ ден назад {st['cursor']}, свалени общо {len(store.done)}")
+    if PAUSED_MIN:
+        log(f"ВНИМАНИЕ: сървърът не даваше текстове, паузи общо {PAUSED_MIN} мин - пускането се отбелязва като неуспешно")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
