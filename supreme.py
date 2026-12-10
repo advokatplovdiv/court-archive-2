@@ -24,7 +24,7 @@ from bs4 import BeautifulSoup
 SRC = sys.argv[1] if len(sys.argv) > 1 else "vks"
 START_LIMIT = dt.date(2015, 1, 1)
 UPDATE_DAYS = 21
-PAUSE = float(os.environ.get("PAUSE", "1.0"))
+PAUSE = float(os.environ.get("PAUSE", "3.0" if SRC == "vas" else "1.0"))   # ВАС: 3 сек, иначе сървърът спира да дава текстове
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "320"))
 COMMIT_EVERY = 30 * 60
 
@@ -37,6 +37,7 @@ LAST_COMMIT = time.time()
 LAST_STAT = time.time()
 STAT = {"ok": 0, "fail": 0}
 FAIL_STREAK = 0
+ACT_FAILS = 0            # поредни актове без текст
 FAIL_LIMIT = 10          # след толкова поредни грешки - пауза
 FAIL_PAUSE = 15 * 60     # пауза 15 минути
 
@@ -397,6 +398,19 @@ def tick(store, st):
         LAST_COMMIT = time.time()
 
 
+def act_result(ok):
+    """Поредни актове без текст (сървърът връща празно): след FAIL_LIMIT - пауза FAIL_PAUSE."""
+    global ACT_FAILS
+    if ok:
+        ACT_FAILS = 0
+        return
+    ACT_FAILS += 1
+    if ACT_FAILS >= FAIL_LIMIT:
+        log(f"  {ACT_FAILS} поредни акта без текст - пауза {FAIL_PAUSE // 60} минути")
+        time.sleep(FAIL_PAUSE)
+        ACT_FAILS = 0
+
+
 def process_day(day, store, st):
     lister, texter = (vks_day, vks_text) if SRC == "vks" else (vas_day, vas_text)
     acts = lister(day)
@@ -414,12 +428,14 @@ def process_day(day, store, st):
         if text is None or len(text) < 300:
             note_failed(day, f"кратък текст {a['id']}")
             STAT["fail"] += 1
+            act_result(False)
             tick(store, st)
             continue
         rec = dict(a, court=SRC, composition=composition(text), text=text,
                    fetched=dt.date.today().isoformat())
         store.add(rec)
         STAT["ok"] += 1
+        act_result(True)
         tick(store, st)
     tick(store, st)
     return True
