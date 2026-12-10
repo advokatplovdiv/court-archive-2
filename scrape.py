@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -158,6 +159,30 @@ def download(guid):
     return None, ""
 
 
+def decode_bytes(data):
+    """Разпознава кодировката: UTF-16 (с или без BOM), UTF-8, иначе cp1251."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    if len(data) > 4 and b"\x00" in data[:400]:
+        enc = "utf-16-be" if data[0] == 0 else "utf-16-le"
+        return data.decode(enc, errors="replace")
+    if data[:3] == b"\xef\xbb\xbf":
+        data = data[3:]
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1251", errors="replace")
+
+
+def html_text(txt):
+    soup = BeautifulSoup(txt, "html.parser")
+    for t in soup(["style", "script", "head"]):
+        t.decompose()
+    out = soup.get_text("\n")
+    out = re.sub(r"[ \t\xa0]+", " ", out)
+    return re.sub(r"\n\s*\n+", "\n\n", out).strip()
+
+
 def to_text(data):
     head = data[:8]
     try:
@@ -170,9 +195,9 @@ def to_text(data):
         if head.lstrip().startswith(b"{\\rtf"):
             from striprtf.striprtf import rtf_to_text
             return "rtf", rtf_to_text(data.decode("cp1251", errors="ignore"))
-        txt = data.decode("utf-8", errors="ignore")
-        if "<html" in txt[:2000].lower() or "<body" in txt[:5000].lower():
-            return "html", BeautifulSoup(txt, "html.parser").get_text("\n")
+        txt = decode_bytes(data)
+        if "<html" in txt[:2000].lower() or "<body" in txt[:5000].lower() or "<style" in txt[:2000].lower():
+            return "html", html_text(txt)
         return "txt", txt
     except Exception as e:  # noqa
         return "error", f"[грешка при извличане: {e}]"
@@ -245,7 +270,7 @@ def load_state(court):
         return json.loads(p.read_text())
     today = dt.date.today()
     end = today + dt.timedelta(days=(6 - today.weekday()))   # неделя на текущата седмица
-    return {"cursor": end.isoformat(), "backfill_done": False}
+    return {"cursor": end.isoformat(), "backfill_done": False, "text_ver": TEXT_VER}
 
 
 def save_state(court, st):
@@ -311,7 +336,20 @@ def save_all_states():
         save_state(c, st)
 
 
+TEXT_VER = 2   # при промяна в извличането на текста старите данни се изтриват и се свалят наново
+
+
+def reset_old(c):
+    p = STATE / f"{c}.json"
+    if p.exists() and json.loads(p.read_text()).get("text_ver") != TEXT_VER:
+        shutil.rmtree(DATA / c, ignore_errors=True)
+        p.unlink()
+        log(f"{c}: старите данни са с грешно извлечен текст - изтрити, започва отначало")
+
+
 def main():
+    for c in COURTS:
+        reset_old(c)
     for c in COURTS:
         STATES[c] = load_state(c)
         STORES[c] = Store(c)
