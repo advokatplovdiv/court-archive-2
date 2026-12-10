@@ -36,6 +36,12 @@ UPDATE_WEEKS = 4                         # след като стигне 2015 �
 PAUSE = float(os.environ.get("PAUSE", "1.0"))          # секунди между заявките
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "320"))
 COMMIT_EVERY = 30 * 60                   # междинно записване в GitHub на всеки 30 минути
+FAIL_LIMIT = 10                          # след толкова поредни отказа на сървъра - пауза
+RETRY_FIRST = 2 * 60                     # първа пауза 2 минути и проба
+RETRY_NEXT = 10 * 60                     # после на 10 минути, докато сървърът тръгне
+FAILS = 0
+STOP = False                             # сървърът отказва до края на времето - пускането спира
+PAUSED_MIN = 0                           # минути пауза в това пускане (>0 -> пускането завършва като неуспешно)
 ACT_KINDS = ["5001", "5002", "5003", "5004", "5005", "5006"]
 
 ROOT = Path(__file__).resolve().parent
@@ -61,6 +67,49 @@ def bg(d):
     return d.strftime("%d.%m.%Y")
 
 
+# ---------- защита: сървърът отказва ----------
+
+def server_ok(ok, url):
+    """Брои поредните откази (грешка или мрежов проблем). След FAIL_LIMIT - пауза и проба."""
+    global FAILS
+    if STOP:
+        return
+    if ok:
+        FAILS = 0
+        return
+    FAILS += 1
+    if FAILS >= FAIL_LIMIT:
+        wait_server(url)
+
+
+def wait_server(url):
+    """Пауза 2 минути и проба; ако пак отказва - на 10 минути, докато тръгне или свърши времето."""
+    global FAILS, PAUSED_MIN, STOP
+    log(f"ПАУЗА: {FAILS} поредни отказа на сървъра")
+    try:
+        save_all_states()
+        git_commit(f"ПАУЗА - сървърът отказва {RUN_ID}")
+    except Exception as e:  # noqa
+        log("  не успях да запиша:", e)
+    wait = RETRY_FIRST
+    while time_left() > wait + 300:
+        log(f"  пауза {wait // 60} минути и проба")
+        time.sleep(wait)
+        PAUSED_MIN += wait // 60
+        try:
+            r = S.get(url, timeout=120)
+            good = r.status_code == 200 and bool(r.content)
+        except requests.RequestException:
+            good = False
+        if good:
+            log(f"  сървърът пак отговаря (пауза общо {PAUSED_MIN} мин) - продължавам")
+            FAILS = 0
+            return
+        wait = RETRY_NEXT
+    log("  сървърът още отказва, а времето свършва - спирам; седмицата остава за следващото пускане")
+    STOP = True
+
+
 # ---------- списък с актове ----------
 
 def fetch_list(base, d1, d2, kind=""):
@@ -71,12 +120,16 @@ def fetch_list(base, d1, d2, kind=""):
             r = S.get(url, timeout=120)
             time.sleep(PAUSE)
             if r.status_code == 200 and "Fatal error" not in r.text:
+                server_ok(True, url)
                 return parse_list(r.text)
             log(f"  грешка {r.status_code} / Fatal: {bg(d1)}-{bg(d2)} вид {kind or 'всички'}")
+            if r.status_code != 200:          # Fatal error при голям списък не е отказ - делим по дни
+                server_ok(False, url)
             return None
         except requests.RequestException as e:
             log("  мрежова грешка:", e)
             time.sleep(10 * (attempt + 1))
+    server_ok(False, url)
     return None
 
 
@@ -150,12 +203,15 @@ def download(guid):
             r = S.get(url, timeout=120)
             time.sleep(PAUSE)
             if r.status_code == 200 and r.content:
+                server_ok(True, url)
                 return r.content, r.headers.get("Content-Type", "")
             log(f"  файл {guid}: {r.status_code}")
+            server_ok(False, url)
             return None, ""
         except requests.RequestException as e:
             log("  мрежова грешка:", e)
             time.sleep(10 * (attempt + 1))
+    server_ok(False, url)
     return None, ""
 
 
@@ -306,24 +362,36 @@ def process_week(court, base, store, d1, d2):
     rows = list_period(base, d1, d2)
     new = [r for r in rows if r["guid"] not in store.done]
     log(f"{court} {bg(d1)}-{bg(d2)}: с файл {len(rows)}, нови {len(new)}")
+    missed = []
     for r in new:
-        if time_left() < 300:
+        if time_left() < 300 or STOP:
             return False
-        data, ctype = download(r["guid"])
-        if data is None:
-            continue
-        fmt, text = to_text(data)
-        rec = dict(r, court=court, fmt=fmt, text=clean(text))
-        if r["motives_guid"]:
-            mdata, _ = download(r["motives_guid"])
-            if mdata:
-                mfmt, mtext = to_text(mdata)
-                rec["motives_text"] = clean(mtext)
-        rec["fetched"] = dt.date.today().isoformat()
-        store.add(rec)
-        if time.time() - LAST_COMMIT > COMMIT_EVERY:
-            save_all_states()
-            git_commit(f"Архив: междинно записване {RUN_ID}")
+        if not fetch_act(court, store, r):
+            missed.append(r)
+    if STOP:
+        return False
+    if missed:                                   # досваляне на неуспелите от седмицата
+        got = sum(1 for r in missed if time_left() > 300 and fetch_act(court, store, r))
+        log(f"  досвалени {got} от {len(missed)} неуспели")
+    return True
+
+
+def fetch_act(court, store, r):
+    data, ctype = download(r["guid"])
+    if data is None:
+        return False
+    fmt, text = to_text(data)
+    rec = dict(r, court=court, fmt=fmt, text=clean(text))
+    if r["motives_guid"]:
+        mdata, _ = download(r["motives_guid"])
+        if mdata:
+            mfmt, mtext = to_text(mdata)
+            rec["motives_text"] = clean(mtext)
+    rec["fetched"] = dt.date.today().isoformat()
+    store.add(rec)
+    if time.time() - LAST_COMMIT > COMMIT_EVERY:
+        save_all_states()
+        git_commit(f"Архив: междинно записване {RUN_ID}")
     return True
 
 
@@ -365,7 +433,7 @@ def main():
 
     # 2) обхождане назад, редувайки двата съда по седмица
     active = [c for c in COURTS if not STATES[c].get("backfill_done")]
-    while active and time_left() > 300:
+    while active and time_left() > 300 and not STOP:
         for c in list(active):
             st = STATES[c]
             d2 = dt.date.fromisoformat(st["cursor"])
@@ -382,9 +450,13 @@ def main():
                 break
 
     save_all_states()
-    git_commit(f"Архив: {RUN_ID}")
+    git_commit(f"Архив: {RUN_ID}" + (f" (паузи {PAUSED_MIN} мин)" if PAUSED_MIN else ""))
     for c, st in STATES.items():
         log(f"{c}: следваща седмица назад до {st['cursor']}, свалени общо {len(STORES[c].done)}")
+    if PAUSED_MIN:
+        log(f"ВНИМАНИЕ: сървърът отказваше, паузи общо {PAUSED_MIN} мин - пускането се отбелязва като неуспешно")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
