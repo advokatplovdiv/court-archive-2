@@ -1,4 +1,4 @@
-name: Supreme courts (VKS, VAS)
+name: Supreme courts (VAS)
 
 on:
   schedule:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [vks, vas]
+        source: [vas]
     concurrency:
       group: supreme-${{ matrix.source }}
       cancel-in-progress: false
