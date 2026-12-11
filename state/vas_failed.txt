@@ -61,3 +61,13 @@
 2026-04-27	offset 0
 2026-04-14	offset 50
 2026-09-17	offset 0
+2026-01-26	offset 0
+2026-01-25	offset 0
+2026-01-24	offset 0
+2026-01-23	offset 0
+2026-01-22	offset 0
+2026-01-21	offset 0
+2026-01-20	offset 0
+2026-01-19	offset 0
+2026-01-18	offset 0
+2026-01-17	offset 0
