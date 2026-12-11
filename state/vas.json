@@ -1,4 +1,7 @@
 {
- "cursor": "2026-07-16",
- "backfill_done": false
+ "cursor": "2026-07-28",
+ "backfill_done": false,
+ "retry_days": {
+  "2026-09-17": 0
+ }
 }

@@ -32,14 +32,4 @@
 2026-11-06	offset 0
 2026-11-03	offset 100
 2026-09-08	offset 0
-2026-09-10	offset 0
-2026-07-26	offset 0
-2026-07-25	offset 0
-2026-07-24	offset 0
-2026-07-23	offset 0
-2026-07-22	offset 0
-2026-07-21	offset 0
-2026-07-20	offset 0
-2026-07-19	offset 0
-2026-07-18	offset 0
-2026-07-17	offset 0
+2026-09-17	offset 0
