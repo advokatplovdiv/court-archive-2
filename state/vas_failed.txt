@@ -48,3 +48,14 @@
 2026-06-19	offset 0
 2026-09-17	offset 0
 2026-06-21	offset 0
+2026-05-07	offset 0
+2026-05-06	offset 0
+2026-05-05	offset 0
+2026-05-04	offset 0
+2026-05-03	offset 0
+2026-05-02	offset 0
+2026-05-01	offset 0
+2026-04-30	offset 0
+2026-04-29	offset 0
+2026-04-28	offset 0
+2026-04-27	offset 0
