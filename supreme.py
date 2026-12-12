@@ -24,7 +24,7 @@ from bs4 import BeautifulSoup
 SRC = sys.argv[1] if len(sys.argv) > 1 else "vks"
 START_LIMIT = dt.date(2025, 2, 1) if SRC == "vas" else dt.date(2015, 1, 1)   # ВАС: до 02.2025 (Колио, 11.12)
 UPDATE_DAYS = 21
-PAUSE = float(os.environ.get("PAUSE", "3.0" if SRC == "vas" else "1.0"))   # ВАС: 3 сек, иначе сървърът спира да дава текстове
+PAUSE = float(os.environ.get("PAUSE", "2.0" if SRC == "vas" else "1.0"))   # ВАС: 2 сек (Колио 12.12), на 1 сек сървърът спира да дава текстове
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "320"))
 COMMIT_EVERY = 30 * 60
 
