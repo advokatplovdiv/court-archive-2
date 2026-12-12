@@ -1,0 +1,27 @@
+name: Monitor
+
+on:
+  schedule:
+    - cron: "20 */4 * * *"   # на 4 часа: имейл само ако някой съд е спрял (Колио 12.12)
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: python monitor.py
