@@ -1,0 +1,83 @@
+"""Проверка на всички court-archive* на 4 часа (Колио 12.12). Праща имейл само ако нещо е спряло.
+Без state: докладва неуспешните пускания, приключили в последните WINDOW часа, и работите,
+които не са тръгвали от STALE до STALE+WINDOW часа (така всяко спиране се съобщава веднъж)."""
+import os, json, datetime as dt, urllib.request, urllib.error
+
+OWNER = "advokatplovdiv"
+WINDOW = float(os.environ.get("WINDOW_HOURS", "4"))
+STALE = float(os.environ.get("STALE_HOURS", "8"))
+SKIP_REPOS = {"court-archive-template"}
+SKIP_WF = ("mail test", "monitor")
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+NOW = dt.datetime.now(dt.timezone.utc)
+
+
+def api(path, token=True):
+    h = {"Accept": "application/vnd.github+json"}
+    if token and TOKEN:
+        h["Authorization"] = f"Bearer {TOKEN}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request("https://api.github.com" + path, headers=h), timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if token and TOKEN and e.code in (401, 403, 404):
+            return api(path, False)       # публичните хранилища се четат и без ключ
+        raise
+
+
+def ts(s):
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def hours(t):
+    return (NOW - t).total_seconds() / 3600
+
+
+def check():
+    problems = []
+    repos = [r for r in api(f"/users/{OWNER}/repos?per_page=100&type=owner")
+             if r["name"].startswith("court-archive") and r["name"] not in SKIP_REPOS and not r["archived"]]
+    for repo in sorted(repos, key=lambda r: r["name"]):
+        name = repo["name"]
+        runs_all = api(f"/repos/{OWNER}/{name}/actions/runs?per_page=100")["workflow_runs"]
+        by_wf = {}
+        for r in runs_all:                 # по-новите първи
+            if not r["name"].lower().startswith(SKIP_WF) and r["event"] in ("schedule", "workflow_dispatch"):
+                by_wf.setdefault(r["name"], []).append(r)
+        for wfname, runs in by_wf.items():
+            wf = {"name": wfname}
+            active = [r for r in runs if r["status"] != "completed"]
+            done = [r for r in runs if r["status"] == "completed" and r["conclusion"] != "cancelled"]
+            for r in done:
+                if r["conclusion"] not in ("success", "skipped") and hours(ts(r["updated_at"])) <= WINDOW:
+                    problems.append(f"{name} / {wf['name']}: пускане #{r['run_number']} - {r['conclusion']}\n  {r['html_url']}")
+            if not active and done:
+                h = hours(ts(done[0]["updated_at"]))
+                if STALE <= h < STALE + WINDOW:
+                    problems.append(f"{name} / {wf['name']}: не върви от {h:.0f} ч (последно #{done[0]['run_number']} - {done[0]['conclusion']})\n  {done[0]['html_url']}")
+            if active and hours(ts(min(r["created_at"] for r in active))) > 7:
+                problems.append(f"{name} / {wf['name']}: пускане виси над 7 ч\n  {active[0]['html_url']}")
+    return problems, len(repos)
+
+
+def mail(subject, body):
+    sender, to, pw = (os.environ.get(k, "") for k in ("MAIL_FROM", "MAIL_TO", "GMAIL_APP_PASSWORD"))
+    if not (sender and to and pw):
+        print("няма данни за имейл")
+        return
+    import smtplib
+    from email.mime.text import MIMEText
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"], msg["From"], msg["To"] = subject, sender, to
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60) as s:
+        s.login(sender, pw)
+        s.send_message(msg)
+    print("изпратен имейл")
+
+
+if __name__ == "__main__":
+    probs, n = check()
+    print(f"{n} хранилища, проблеми: {len(probs)}")
+    print("\n".join(probs))
+    if probs:
+        mail(f"Архив: {len(probs)} спрели/неуспешни", "\n\n".join(probs) + "\n\nhttps://github.com/" + OWNER)
