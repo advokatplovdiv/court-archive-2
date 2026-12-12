@@ -39,6 +39,11 @@ def check():
              if r["name"].startswith("court-archive") and r["name"] not in SKIP_REPOS and not r["archived"]]
     for repo in sorted(repos, key=lambda r: r["name"]):
         name = repo["name"]
+        since = (NOW - dt.timedelta(hours=WINDOW)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        pauses = [c["commit"]["message"] for c in api(f"/repos/{OWNER}/{name}/commits?since={since}&per_page=100")
+                  if c["commit"]["message"].startswith("ПАУЗА")]
+        if pauses:                         # скриптът е в пауза (сайтът отказва), а пускането още „върви“
+            problems.append(f"{name}: {len(pauses)} x ПАУЗА в последните {WINDOW:.0f} ч ({pauses[0][:60]})\n  https://github.com/{OWNER}/{name}/commits/main")
         runs_all = api(f"/repos/{OWNER}/{name}/actions/runs?per_page=100")["workflow_runs"]
         by_wf = {}
         for r in runs_all:                 # по-новите първи
