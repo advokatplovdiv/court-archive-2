@@ -22,7 +22,7 @@ import requests
 from bs4 import BeautifulSoup
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else "vks"
-START_LIMIT = dt.date(2025, 2, 1) if SRC == "vas" else dt.date(2015, 1, 1)   # ВАС: до 02.2025 (Колио, 11.12)
+START_LIMIT = dt.date(2010, 1, 1) if SRC == "vas" else dt.date(2015, 1, 1)   # ВАС: назад до 2010 (Колио, 12.12)
 UPDATE_DAYS = 21
 PAUSE = float(os.environ.get("PAUSE", "2.0" if SRC == "vas" else "1.0"))   # ВАС: 2 сек (Колио 12.12), на 1 сек сървърът спира да дава текстове
 MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "320"))
@@ -576,7 +576,10 @@ def main():
     store = Store()
     if SRC == "vas":
         retry_old_days(store, st)
-    if st.get("backfill_done"):
+    if st.get("backfill_done") and dt.date.fromisoformat(st["cursor"]) >= START_LIMIT:
+        st["backfill_done"] = False       # границата е преместена назад - продължава от курсора
+        log(f"{SRC}: нова граница {START_LIMIT}, продължавам назад от {st['cursor']}")
+    if st.get("backfill_done") or SRC == "vas":   # ВАС: новите актове и докато тегли назад
         for k in range(UPDATE_DAYS):
             if not process_day(dt.date.today() - dt.timedelta(days=k), store, st):
                 break
