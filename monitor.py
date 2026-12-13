@@ -58,7 +58,8 @@ def check():
                     problems.append(f"{name} / {wf['name']}: пускане #{r['run_number']} - {r['conclusion']}\n  {r['html_url']}")
             if not active and done:
                 h = hours(ts(done[0]["updated_at"]))
-                if STALE <= h < STALE + WINDOW:
+                stale = 26 if wfname.startswith("Daily") else STALE   # дневното върви веднъж на 24 ч
+                if stale <= h < stale + WINDOW:
                     problems.append(f"{name} / {wf['name']}: не върви от {h:.0f} ч (последно #{done[0]['run_number']} - {done[0]['conclusion']})\n  {done[0]['html_url']}")
             if active and hours(ts(min(r["created_at"] for r in active))) > 7:
                 problems.append(f"{name} / {wf['name']}: пускане виси над 7 ч\n  {active[0]['html_url']}")
