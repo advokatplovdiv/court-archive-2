@@ -63,8 +63,19 @@ def check():
                 stale = 26 if wfname.startswith("Daily") else STALE   # дневното върви веднъж на 24 ч
                 if stale <= h < stale + WINDOW:
                     problems.append(f"{name} / {wf['name']}: не върви от {h:.0f} ч (последно #{done[0]['run_number']} - {done[0]['conclusion']})\n  {done[0]['html_url']}")
-            if active and hours(ts(min(r["created_at"] for r in active))) > 7:
-                problems.append(f"{name} / {wf['name']}: пускане виси над 7 ч\n  {active[0]['html_url']}")
+            # Виси = задача, която реално работи над 7 ч (14.12). Броим от тръгването на задачата,
+            # не от създаването на пускането: пусканията чакат на опашка (concurrency) часове, без да висят.
+            for r in active:
+                if r["status"] != "in_progress":
+                    continue
+                try:
+                    jobs = api(f"/repos/{OWNER}/{name}/actions/runs/{r['id']}/jobs?per_page=20")["jobs"]
+                except Exception:
+                    continue
+                started = [ts(j["started_at"]) for j in jobs if j.get("status") == "in_progress" and j.get("started_at")]
+                if started and hours(min(started)) > 7:
+                    problems.append(f"{name} / {wf['name']}: пускане виси над 7 ч\n  {r['html_url']}")
+                    break
     return problems, len(repos)
 
 
