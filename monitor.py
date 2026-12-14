@@ -44,7 +44,9 @@ def check():
                   if c["commit"]["message"].startswith("ПАУЗА")]
         if pauses:                         # скриптът е в пауза (сайтът отказва), а пускането още „върви“
             problems.append(f"{name}: {len(pauses)} x ПАУЗА в последните {WINDOW:.0f} ч ({pauses[0][:60]})\n  https://github.com/{OWNER}/{name}/commits/main")
-        runs_all = api(f"/repos/{OWNER}/{name}/actions/runs?per_page=100")["workflow_runs"]
+        wf_state = {w["id"]: w["state"] for w in api(f"/repos/{OWNER}/{name}/actions/workflows?per_page=100")["workflows"]}
+        runs_all = [r for r in api(f"/repos/{OWNER}/{name}/actions/runs?per_page=100")["workflow_runs"]
+                    if wf_state.get(r["workflow_id"]) == "active"]   # изключените (готовите) не се следят
         by_wf = {}
         for r in runs_all:                 # по-новите първи
             if not r["name"].lower().startswith(SKIP_WF) and r["event"] in ("schedule", "workflow_dispatch"):
